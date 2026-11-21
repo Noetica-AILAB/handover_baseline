@@ -1,6 +1,7 @@
 /**:
   ros__parameters:
-    image_topic: "~/color/image_raw"
-    camera_info_topic: "~/color/camera_info"
-    image_rect_topic: "~/color/image_rect"
-    camera_info_rect_topic: "~/color/camera_info_rect"
+    # 可选彩色图去畸变；D455 红外节点已双目校正，无需重复处理。
+    image_topic: "/left/d455/color/image_raw"
+    camera_info_topic: "/left/d455/color/camera_info"
+    image_rect_topic: "/left/d455/color/image_rect"
+    camera_info_rect_topic: "/left/d455/color/camera_info_rect"

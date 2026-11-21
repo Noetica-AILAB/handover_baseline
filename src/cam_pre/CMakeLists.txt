@@ -40,4 +40,9 @@ install(
 install(DIRECTORY include/ DESTINATION include/)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 
+install(PROGRAMS camera/realsense_d455_rgb.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME realsense_d455_rgb
+)
+
 ament_package()
