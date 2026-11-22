@@ -159,7 +159,7 @@ class RTDEServoNode(Node):
             return
         try:
             self._gripper = RobotiqGripper(com_port=self._gripper_com_port)
-            self._gripper.activate()
+            self._gripper.resetActivate()
             self._gripper_enabled = True
             self._logger.info(f"Gripper connected: com_port={self._gripper_com_port}")
         except Exception as exc:

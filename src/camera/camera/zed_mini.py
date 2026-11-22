@@ -17,6 +17,7 @@ class ZedMini(Node):
         self.left_pub = self.create_publisher(Image, "zed_mini/cam_left", 1)
         self.right_pub = self.create_publisher(Image, "zed_mini/cam_right", 1)
         self.right_info_pub = self.create_publisher(CameraInfo, "/zed_mini/right/camera_info", 1)
+        self.left_info_pub = self.create_publisher(CameraInfo, "/zed_mini/left/camera_info", 1)
         self.bridge = CvBridge()
         # 创建相机并配置参数
         self.zed = sl.Camera()
@@ -36,6 +37,7 @@ class ZedMini(Node):
         right_image = sl.Mat()
 
         self.zed.grab()
+        stamp = self.get_clock().now().to_msg()
         self.zed.retrieve_image(left_image, sl.VIEW.LEFT)
         self.zed.retrieve_image(right_image, sl.VIEW.RIGHT)
 
@@ -49,11 +51,18 @@ class ZedMini(Node):
         left_msg = self.bridge.cv2_to_imgmsg(left_rgb, encoding="rgb8")
         right_msg = self.bridge.cv2_to_imgmsg(right_rgb, encoding="rgb8")
 
+        left_msg.header.stamp = stamp
+        left_msg.header.frame_id = "zed_mini_left_optical_frame"
+        right_msg.header.stamp = stamp
+        right_msg.header.frame_id = "zed_mini_right_optical_frame"
+
         self.left_pub.publish(left_msg)
         self.right_pub.publish(right_msg)
 
+        return stamp
+    
     # 发布相机参数
-    def camerainfo_publisher(self, stamp):
+    def right_caminfo_publisher(self, stamp):
         config = self.zed.get_camera_information().camera_configuration
         calib = config.calibration_parameters
         right = calib.right_cam
@@ -97,14 +106,52 @@ class ZedMini(Node):
 
         self.right_info_pub.publish(msg)
 
+    # 发布左目相机参数。
+    def left_caminfo_publisher(self, stamp):
+        config = self.zed.get_camera_information().camera_configuration
+        left = config.calibration_parameters.left_cam
+        sx = IMAGE_WIDTH / config.resolution.width
+        sy = IMAGE_HEIGHT / config.resolution.height
+        fx = float(left.fx) * sx
+        fy = float(left.fy) * sy
+        cx = (float(left.cx) + 0.5) * sx - 0.5
+        cy = (float(left.cy) + 0.5) * sy - 0.5
+
+        msg = CameraInfo()
+        msg.header.stamp = stamp
+        msg.header.frame_id = "zed_mini_left_optical_frame"
+        msg.width = IMAGE_WIDTH
+        msg.height = IMAGE_HEIGHT
+        msg.distortion_model = "plumb_bob"
+        msg.d = [0.0] * 5
+
+        msg.k = [
+            fx,  0.0, cx,
+            0.0, fy,  cy,
+            0.0, 0.0, 1.0,
+        ]
+        msg.r = [
+            1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            0.0, 0.0, 1.0,
+        ]
+        msg.p = [
+            fx,  0.0, cx,  0.0,
+            0.0, fy,  cy,  0.0,
+            0.0, 0.0, 1.0, 0.0,
+        ]
+
+        self.left_info_pub.publish(msg)
+
+
 def main(args=None):
     rclpy.init(args=args)
     node = ZedMini()
 
     while rclpy.ok():
-        node.image_publisher()
-        stamp = node.get_clock().now().to_msg()
-        node.camerainfo_publisher(stamp)
+        stamp = node.image_publisher()
+        node.left_caminfo_publisher(stamp)
+        node.right_caminfo_publisher(stamp)
 
     node.zed.close()
     node.destroy_node()

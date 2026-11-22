@@ -26,7 +26,6 @@ setup(
     entry_points={
         'console_scripts': [
             'fastfoundation = fastfoundation.fastfoundation:main',
-            'realsense_d455 = camrea.realsense_d455.realsense_d455:main',
         ],
     },
 )
