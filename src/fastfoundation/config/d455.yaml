@@ -1,0 +1,12 @@
+/**:
+  ros__parameters:
+    # D455 已校正的左右红外图，640x480。
+    cam1_topic: "/zed_mini/cam_left"
+    cam2_topic: "/zed_mini/cam_right"
+    cam2_camera_info_topic: "/zed_mini/right/camera_info"
+    depth_img_topic: "/fastfoundation/depth_img"
+
+    # 目录中包含 feature_runner.engine、post_runner.engine 和 onnx.yaml。
+    weight_dir: "/home/ygg/ygg_ws/handover_baseline/thirdparty/Fast-FoundationStereo/weights/onnx"
+    inference_backend: "engine"
+    device: "cuda:0"

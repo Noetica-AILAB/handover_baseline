@@ -1,0 +1,34 @@
+/**:
+  ros__parameters:
+    input_point_topic: "/pc_processor/target_centroid"
+    input_tcp_pose_topic: "/ur_robotiq/tcp_pose"
+    output_grasp_pose_topic: "/ur_robotiq/ur_target_pose"
+    output_estimated_point_topic: "/base_policy/estimated_target_point"
+    workspace_marker_topic: "/base_policy/workspace_marker"
+    output_frame_id: "base_link"
+
+    update_hz: 20.0
+    feedforward_sec: 0.2
+    lost_timeout_sec: 5.0
+    process_noise_pos: 0.0001
+    process_noise_vel: 0.01
+    measure_noise_pos: 0.001
+
+    # base_link 下 X/Y 为 -1.5～1.5 m，Z 为 0～1.5 m。
+    workspace_box_json_path: "/home/ygg/ygg_ws/handover_baseline/src/handover_task/config/workspace.json"
+    workspace_marker_rgba: [0.0, 0.0, 1.0, 0.25]
+
+    # 沿 TCP 局部 Z 轴的偏移，单位米。
+    tcp_z_offset_m: -0.2
+    tcp_z_approach_m: 0.05
+    task_timeout_sec: 60.0
+    grasp_distance_tolerance_m: 0.015
+    grasp_stable_duration_sec: 0.2
+
+    use_custom_return_pose: false
+    custom_return_pose.position: [0.0, 0.0, 0.0]
+    custom_return_pose.orientation_xyzw: [0.0, 0.0, 0.0, 1.0]
+    close_gripper_position: 1.0
+    open_gripper_position: 0.0
+    move_l_service: "/ur_robotiq/move_l"
+    set_gripper_service: "/ur_robotiq/set_gripper"

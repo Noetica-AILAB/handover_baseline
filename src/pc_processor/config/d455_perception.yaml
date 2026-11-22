@@ -1,0 +1,26 @@
+/**:
+  ros__parameters:
+    # FastFoundation 左目深度与校正内参。
+    depth_topic: "/fastfoundation/depth_img"
+    depth_camera_info_topic: "/zed_mini/left/camera_info"
+
+    # 分割节点 namespace 为 d455；掩码须与左目校正图对齐。
+    seg_mask_topic: "/zed_mini/hand_detector/hand_mask"
+
+    cloud_topic: "/pc_processor/pointcloud"
+    centroid_topic: "/pc_processor/target_centroid"
+    workspace_marker_topic: "/pc_processor/workspace_marker"
+    target_frame: "base_link"
+
+    # 与任务节点共用工作区，X/Y 为 -1.5～1.5 m，Z 为 0～1.5 m。
+    workspace_box_json_path: "/home/ygg/ygg_ws/handover_baseline/src/handover_task/config/workspace.json"
+    roi_mask_image_path: ""
+
+    depth_mask_max_stamp_diff_sec: 0.05
+    allow_future_mask: false
+    voxel_leaf_size_m: 0.005
+    ror_min_neighbors: 5
+    cluster_min_voxels: 20
+
+    output_rgb: [255, 0, 0]
+    workspace_marker_rgba: [0.0, 1.0, 1.0, 0.25]

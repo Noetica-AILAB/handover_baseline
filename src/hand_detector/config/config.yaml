@@ -1,0 +1,13 @@
+/**:
+  ros__parameters:
+    # 分割图与深度图使用同一张左目校正图。
+    image_topic: "/zed_mini/cam_right"
+    mask_topic: "/hand_detector/hand_mask"
+
+    model_path: "/home/ygg/ygg_ws/handover_baseline/src/hand_detector/weights/yolo26m-seg.pt"
+    label: "person"  # 官方权重没有 hand 类别，先用 person 测试
+    device: "cuda:0"  # 使用 CPU 时改为 "cpu"
+    confidence: 0.25
+    imgsz: 640
+    max_det: 10
+    retina_masks: false

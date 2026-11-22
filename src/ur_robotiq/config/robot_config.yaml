@@ -1,0 +1,30 @@
+/**:
+  ros__parameters:
+    robot_ip: "192.168.100.2"
+    input_topic: "/ur_robotiq/ur_target_pose"
+    accepted_frame_ids: ["base_link"]
+    control_hz: 20.0
+    pose_timeout_sec: 0.5
+    speed: 0.6
+    acceleration: 0.3
+    servo_lookahead_time: 0.1
+    servo_gain: 300
+
+    base_frame: "base_link"
+    ee_frame: "tcp"
+    camera_frame: "zed_mini_right_optical_frame"
+
+    # 标定时 TCP 偏移为 [0, 0, 0.22, 0, 0, 0]，运行时保持一致。
+    # T_camera_to_tcp；平移单位米，旋转矩阵按行展开。
+    handeye_method: "eye_on_hand"
+    handeye_tf.translation: [0.0419832672, -0.0585286340, -0.1440733504]
+    handeye_tf.rotation: [
+      0.9999984857, -0.0016287304, -0.0006130963,
+      0.0016318419,  0.9999856167,  0.0051091666,
+      0.0006047660, -0.0051101594,  0.9999867602
+    ]
+
+    # 填写真实夹爪串口；留空时禁用夹爪控制。
+    gripper_com_port: "/dev/ttyUSB0"
+    gripper_speed: 255
+    gripper_force: 255

@@ -1,0 +1,16 @@
+{
+  "center": [
+    0.0,
+    0.0,
+    0.75
+  ],
+  "half_extents": [
+    2.0,
+    2.0,
+    0.75
+  ],
+  "yaw_deg": 0.0,
+  "pitch_deg": 0.0,
+  "roll_deg": 0.0,
+  "euler_deg_order": "ZYX"
+}
