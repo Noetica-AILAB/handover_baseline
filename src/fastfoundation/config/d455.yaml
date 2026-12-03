@@ -1,12 +1,19 @@
 /**:
   ros__parameters:
-    # D455 已校正的左右红外图，640x480。
+    # 双目输入应为已校正且彼此同步的图像；下面填写当前配置的话题。
+    # 左目图像输入话题；深度结果以该图像的时间戳和坐标系为准。
     cam1_topic: "/zed_mini/cam_left"
+    # 右目图像输入话题；与左图按时间戳近似同步后用于视差推理。
     cam2_topic: "/zed_mini/cam_right"
+    # 右目 CameraInfo 话题；从投影矩阵读取焦距和双目基线，空值时按右图话题推导。
     cam2_camera_info_topic: "/zed_mini/right/camera_info"
+    # 深度图输出话题，编码为 32FC1，像素值以米为单位。
     depth_img_topic: "/fastfoundation/depth_img"
 
     # 目录中包含 feature_runner.engine、post_runner.engine 和 onnx.yaml。
+    # 模型文件所在目录；engine 后端读取两个 TensorRT 引擎和 onnx.yaml。
     weight_dir: "/home/ygg/ygg_ws/handover_baseline/thirdparty/Fast-FoundationStereo/weights/onnx"
+    # 推理后端：engine 使用 TensorRT，pt 使用 PyTorch 模型。
     inference_backend: "engine"
+    # 推理设备；cuda:0 表示当前进程可见的第 0 张 CUDA 显卡。
     device: "cuda:0"

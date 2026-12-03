@@ -8,7 +8,7 @@ from sensor_msgs.msg import Image, CameraInfo
 # 设置相机参数
 IMAGE_WIDTH = 640
 IMAGE_HEIGHT = 480
-CAMERA_FPS = 30
+CAMERA_FPS = 15
 
 class ZedMini(Node):
     def __init__(self):

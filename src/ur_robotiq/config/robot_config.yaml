@@ -1,23 +1,38 @@
 /**:
   ros__parameters:
+    # UR 机械臂控制器的 IP 地址；节点通过 RTDE 连接并读取状态、下发运动。
     robot_ip: "192.168.100.2"
+    # 连续目标位姿的订阅话题；位姿用于 servoL 跟踪。
     input_topic: "/ur_robotiq/ur_target_pose"
+    # 允许接收的目标位姿坐标系名称列表；不在列表内的位姿会被拒绝。
     accepted_frame_ids: ["base_link"]
+    # 控制循环频率，单位 Hz；控制周期为其倒数。
     control_hz: 20.0
+    # 连续目标位姿超过此秒数未更新时停止 servo 跟踪。
     pose_timeout_sec: 0.5
-    speed: 0.6
-    acceleration: 0.3
+    # 发送给 servoL 和 moveL 的速度参数；moveL 的平移速度单位为米/秒。
+    speed: 3.0
+    # 发送给 servoL 和 moveL 的加速度参数；moveL 的平移加速度单位为米/秒²。
+    acceleration: 1.5
+    # 传给 servoL 的前瞻时间，单位秒；影响伺服跟踪的平滑性和响应。
     servo_lookahead_time: 0.1
-    servo_gain: 300
+    # 传给 servoL 的伺服增益；影响跟踪目标时的响应。
+    servo_gain: 100
 
+    # 机械臂基座坐标系名称，作为 TCP 位姿及动态 TF 的参考坐标系。
     base_frame: "base_link"
+    # 末端执行器坐标系名称；动态 TF 以它作为 base_frame 的子坐标系。
     ee_frame: "tcp"
+    # 相机坐标系名称；用于发布手眼标定得到的静态 TF。
     camera_frame: "zed_mini_right_optical_frame"
 
     # 标定时 TCP 偏移为 [0, 0, 0.22, 0, 0, 0]，运行时保持一致。
     # T_camera_to_tcp；平移单位米，旋转矩阵按行展开。
+    # 手眼安装方式：eye_on_hand 发布末端到相机的静态 TF，eye_on_base 发布基座到相机的静态 TF。
     handeye_method: "eye_on_hand"
+    # 手眼静态变换的平移向量 [x, y, z]，单位米；方向由 handeye_method 确定。
     handeye_tf.translation: [0.0419832672, -0.0585286340, -0.1440733504]
+    # 手眼静态变换的 3×3 旋转矩阵，按行展开为 9 个数。
     handeye_tf.rotation: [
       0.9999984857, -0.0016287304, -0.0006130963,
       0.0016318419,  0.9999856167,  0.0051091666,
@@ -25,6 +40,9 @@
     ]
 
     # 填写真实夹爪串口；留空时禁用夹爪控制。
+    # Robotiq 夹爪串口设备路径；空值会使夹爪控制不可用。
     gripper_com_port: "/dev/ttyUSB0"
+    # 夹爪运动速度参数，传给夹爪驱动；数值使用设备驱动的 0～255 标度。
     gripper_speed: 255
+    # 夹爪夹持力参数，传给夹爪驱动；数值使用设备驱动的 0～255 标度。
     gripper_force: 255

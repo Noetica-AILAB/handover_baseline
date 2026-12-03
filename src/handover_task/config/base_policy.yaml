@@ -1,34 +1,60 @@
 /**:
   ros__parameters:
+    # 订阅的物体质心话题；其坐标应与 output_frame_id 对应，节点直接读取坐标。
     input_point_topic: "/pc_processor/target_centroid"
+    # 订阅的机械臂当前 TCP 位姿话题，用于跟踪误差判断和抓取动作。
     input_tcp_pose_topic: "/ur_robotiq/tcp_pose"
+    # 输出给机械臂的目标位姿话题；任务启用追踪时发布。
     output_grasp_pose_topic: "/ur_robotiq/ur_target_pose"
+    # 发布滤波及速度前馈后的目标点，消息类型为 PointStamped。
     output_estimated_point_topic: "/base_policy/estimated_target_point"
+    # 发布工作区可视化盒子的 Marker 话题。
     workspace_marker_topic: "/base_policy/workspace_marker"
+    # 目标点、目标位姿和工作区标记使用的坐标系名称。
     output_frame_id: "base_link"
 
+    # 跟踪定时器频率，单位 Hz；用于更新滤波、目标估计和工作区标记。
     update_hz: 20.0
+    # 速度前馈预测时间，单位秒；目标位置按估计位置加上估计速度乘此时间计算。
     feedforward_sec: 0.2
-    lost_timeout_sec: 5.0
+    # 超过该秒数没有收到目标质心时，重置跟踪状态并停止更新目标。
+    lost_timeout_sec: 0.5
+    # 卡尔曼滤波器的位置过程噪声项；表示预测位置的不确定性。
     process_noise_pos: 0.0001
+    # 卡尔曼滤波器的速度过程噪声项；表示预测速度的不确定性。
     process_noise_vel: 0.01
-    measure_noise_pos: 0.001
+    # 卡尔曼滤波器的位置测量噪声项；越大表示对输入质心测量的信任相对越低。
+    measure_noise_pos: 0.005
 
-    # base_link 下 X/Y 为 -1.5～1.5 m，Z 为 0～1.5 m。
+    # 工作区位于 output_frame_id 下；实际范围以指定 JSON 文件中的参数为准。
+    # 工作区有向包围盒 JSON 的绝对路径；估计目标与抓取目标会限制在该工作区内。
     workspace_box_json_path: "/home/ygg/ygg_ws/handover_baseline/src/handover_task/config/workspace.json"
+    # RViz 中工作区盒子的颜色和透明度，顺序为 R、G、B、A，通常各为 0～1。
     workspace_marker_rgba: [0.0, 0.0, 1.0, 0.25]
 
     # 沿 TCP 局部 Z 轴的偏移，单位米。
-    tcp_z_offset_m: -0.2
-    tcp_z_approach_m: 0.05
-    task_timeout_sec: 60.0
+    # 追踪目标相对估计物体位置沿当前 TCP 局部 Z 轴的偏移，单位米。
+    tcp_z_offset_m: -0.25
+    # 追踪稳定后，抓取阶段沿当前 TCP 局部 Z 轴继续移动的距离，单位米。
+    tcp_z_approach_m: 0.27
+    # 等待目标跟踪稳定的超时时间，单位秒。
+    task_timeout_sec: 20.0
+    # 补偿 TCP 追踪偏移后，TCP 与估计物体位置允许的距离误差，单位米。
     grasp_distance_tolerance_m: 0.015
+    # 距离误差持续处于阈值内的最短时间，单位秒；达到后进入抓取。
     grasp_stable_duration_sec: 0.2
 
+    # 是否使用下方自定义交接位姿；false 时使用任务启动前记录的初始 TCP 位姿。
     use_custom_return_pose: false
+    # 自定义交接位姿的位置 [x, y, z]，单位米，坐标系由 output_frame_id 指定。
     custom_return_pose.position: [0.0, 0.0, 0.0]
+    # 自定义交接位姿的姿态四元数，顺序为 [x, y, z, w]。
     custom_return_pose.orientation_xyzw: [0.0, 0.0, 0.0, 1.0]
-    close_gripper_position: 1.0
+    # 抓取时发送的夹爪闭合目标，归一化范围 0～1；驱动将其换算为 0～255。
+    close_gripper_position: 0.7
+    # 释放时发送的夹爪打开目标，归一化范围 0～1；驱动将其换算为 0～255。
     open_gripper_position: 0.0
+    # 机械臂直线运动服务名称，用于抓取靠近和返回等动作。
     move_l_service: "/ur_robotiq/move_l"
+    # 夹爪位置控制服务名称，用于闭合和释放。
     set_gripper_service: "/ur_robotiq/set_gripper"

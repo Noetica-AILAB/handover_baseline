@@ -1,7 +1,7 @@
 import os
 from glob import glob
 
-from setuptools import find_packages, setup
+from setuptools import Extension, find_packages, setup
 
 package_name = "handover_task"
 
@@ -17,7 +17,7 @@ setup(
         (os.path.join("share", package_name, "config"), glob("config/*.json")),
     ],
     install_requires=["setuptools"],
-    zip_safe=True,
+    zip_safe=False,
     maintainer="ender",
     maintainer_email="ender@example.com",
     description="Single-node handover task policy package.",

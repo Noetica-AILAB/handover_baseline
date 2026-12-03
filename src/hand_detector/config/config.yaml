@@ -1,13 +1,22 @@
 /**:
   ros__parameters:
-    # 分割图与深度图使用同一张左目校正图。
+    # 分割图与深度图需要在像素上对齐；实际话题由 launch 的重映射参数指定。
+    # 期望输入图像话题；当前 launch 的实际订阅通过 image_topic 启动参数重映射，需显式传入。
     image_topic: "/zed_mini/cam_right"
+    # 期望输出掩码话题；当前 launch 的实际发布通过 mask_topic 启动参数重映射，需显式传入。
     mask_topic: "/hand_detector/hand_mask"
 
+    # YOLO 分割模型权重的绝对路径；启动时会检查文件是否存在。
     model_path: "/home/ygg/ygg_ws/handover_baseline/src/hand_detector/weights/yolo26m-seg.pt"
+    # 要保留的模型类别名称，必须与模型的类别名称一致；同类别多个实例的掩码会合并。
     label: "person"  # 官方权重没有 hand 类别，先用 person 测试
+    # 分割推理设备；CUDA 编号针对当前进程可见的显卡。
     device: "cuda:0"  # 使用 CPU 时改为 "cpu"
+    # 检测置信度下限；提高可减少低置信度检测，也可能漏掉部分目标。
     confidence: 0.25
+    # YOLO 推理时使用的输入尺寸，单位像素；会影响计算量与分割细节。
     imgsz: 640
+    # 每张图像最多保留的检测实例数。
     max_det: 10
+    # 是否启用高分辨率掩码；结果最终会调整到输入图像大小并二值化。
     retina_masks: false

@@ -1,15 +1,17 @@
 import json
 import math
+import threading
 import time
 
 import rclpy
 from geometry_msgs.msg import PointStamped, PoseStamped
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from visualization_msgs.msg import Marker
 
-from handover_task.linear_cv_kalman import LinearCvKalmanFilter
+from handover_task.acceleration_limited_trajectory import AccelerationLimitedTrajectory
+from handover_task.hybrid_kalman_filter import EkfKfHybridKalman
 
 try:
     from handover_task_interfaces.srv import BasePolicy
@@ -100,7 +102,7 @@ class BasePolicyNode(Node):
         )
         self._output_frame_id = str(self.declare_parameter("output_frame_id", "base_link").value)
         update_hz = float(self.declare_parameter("update_hz", 20.0).value)
-        self._feedforward_sec = float(self.declare_parameter("feedforward_sec", 0.2).value)
+        self._update_period = 1.0 / max(update_hz, 1.0)
         self._lost_timeout_sec = float(self.declare_parameter("lost_timeout_sec", 0.2).value)
         self._workspace_box_json_path = str(self.declare_parameter("workspace_box_json_path", "").value).strip()
         self._workspace_marker_rgba = [
@@ -126,14 +128,6 @@ class BasePolicyNode(Node):
         if not self._workspace_box_json_path:
             raise RuntimeError("workspace_box_json_path is empty")
         self._workspace = _WorkspaceObb.from_json(self._workspace_box_json_path)
-        process_noise_pos = float(self.declare_parameter("process_noise_pos", 1.0e-4).value)
-        process_noise_vel = float(self.declare_parameter("process_noise_vel", 1.0e-2).value)
-        measure_noise_pos = float(self.declare_parameter("measure_noise_pos", 1.0e-3).value)
-        self._kf = LinearCvKalmanFilter(
-            process_noise_pos=process_noise_pos,
-            process_noise_vel=process_noise_vel,
-            measure_noise_pos=measure_noise_pos,
-        )
         self._logger.info(
             "Node parameters:\n"
             f"  input_point_topic={input_point_topic}\n"
@@ -143,10 +137,6 @@ class BasePolicyNode(Node):
             f"  workspace_marker_topic={self._workspace_marker_topic}\n"
             f"  output_frame_id={self._output_frame_id}\n"
             f"  update_hz={update_hz}\n"
-            f"  process_noise_pos={process_noise_pos}\n"
-            f"  process_noise_vel={process_noise_vel}\n"
-            f"  measure_noise_pos={measure_noise_pos}\n"
-            f"  feedforward_sec={self._feedforward_sec}\n"
             f"  lost_timeout_sec={self._lost_timeout_sec}\n"
             f"  workspace_box_json_path={self._workspace_box_json_path}\n"
             f"  workspace_marker_rgba={self._workspace_marker_rgba}\n"
@@ -168,17 +158,19 @@ class BasePolicyNode(Node):
         self._estimated_point_pub = self.create_publisher(PointStamped, output_estimated_point_topic, 10)
         self._workspace_marker_pub = self.create_publisher(Marker, self._workspace_marker_topic, 10)
 
-        self._last_target_xyz = None
+        self._kf = None
+        self._predicted_target_xyz = None
         self._last_target_wall_time = None
-        self._last_tick_wall_time = None
         self._latest_grasp_pose = None
         self._latest_object_pose = None
         self._latest_tcp_pose = None
         self._initial_tcp_pose = None
-        self._kf_initialized = False
         self._control_enabled = False
+        self._tracking_command_lock = threading.Lock()
+        self._trajectory = None
+        self._last_trajectory_time = None
 
-        self._tracking_cb_group = ReentrantCallbackGroup()
+        self._tracking_cb_group = MutuallyExclusiveCallbackGroup()
         self._service_cb_group = MutuallyExclusiveCallbackGroup()
         self.create_subscription(
             PointStamped, input_point_topic, self._on_target_point, 10, callback_group=self._tracking_cb_group
@@ -186,7 +178,7 @@ class BasePolicyNode(Node):
         self.create_subscription(
             PoseStamped, input_tcp_pose_topic, self._on_tcp_pose, 10, callback_group=self._tracking_cb_group
         )
-        self.create_timer(1.0 / max(update_hz, 1.0), self._on_timer, callback_group=self._tracking_cb_group)
+        self.create_timer(self._update_period, self._on_timer, callback_group=self._tracking_cb_group)
 
         self._move_l_client = self.create_client(MoveToPose, self._move_l_service_name) if MoveToPose else None
         self._set_gripper_client = self.create_client(SetGripper, self._set_gripper_service_name) if SetGripper else None
@@ -202,15 +194,15 @@ class BasePolicyNode(Node):
         if self._srv_running:
             return False, "FAIL_BUSY", "task is already running"
         self._srv_running = True
-        self._control_enabled = True
         try:
             if self._initial_tcp_pose is None:
                 return False, "FAIL_RETURN_INITIAL", "initial tcp pose is unavailable"
+            self._set_tracking_enabled(True)
             ok, code, msg = self._track_until_stable()
             if not ok:
                 return False, code, msg
             # 追踪稳定后停止下发 servo 目标 / stop servo target publishing after stable tracking.
-            self._control_enabled = False
+            self._set_tracking_enabled(False)
             ok, code, msg = self._execute_grasp()
             if not ok:
                 return False, code, msg
@@ -225,8 +217,15 @@ class BasePolicyNode(Node):
                 return False, code, msg
             return True, "OK", "task complete"
         finally:
-            self._control_enabled = False
+            self._set_tracking_enabled(False)
             self._srv_running = False
+
+    # 切换追踪状态，每段追踪独立生成包络。
+    def _set_tracking_enabled(self, enabled):
+        with self._tracking_command_lock:
+            self._control_enabled = enabled
+            self._trajectory = None
+            self._latest_grasp_pose = None
 
     def _on_base_policy_service(self, request, response):
         _ = request
@@ -247,12 +246,15 @@ class BasePolicyNode(Node):
             now = time.monotonic()
             if now - start > self._task_timeout_sec:
                 return False, "FAIL_TIMEOUT", "task timeout"
-            if self._latest_object_pose is None or self._latest_tcp_pose is None:
+            object_pose = self._latest_object_pose
+            tcp_pose = self._latest_tcp_pose
+            if object_pose is None or tcp_pose is None or self._latest_grasp_pose is None:
+                stable_begin = None
                 time.sleep(0.01)
                 continue
             # 用 TCP 反向抵消追踪偏移后，再和物体估计点比较距离 / compare against object estimate after tcp offset compensation.
-            aligned_tcp_pose = self._build_tcp_forward_pose(self._latest_tcp_pose, -self._tcp_z_offset_m)
-            distance = self._distance_between_pose(self._latest_object_pose, aligned_tcp_pose)
+            aligned_tcp_pose = self._build_tcp_forward_pose(tcp_pose, -self._tcp_z_offset_m)
+            distance = self._distance_between_pose(object_pose, aligned_tcp_pose)
             if distance <= self._grasp_distance_tolerance_m:
                 if stable_begin is None:
                     stable_begin = now
@@ -367,8 +369,19 @@ class BasePolicyNode(Node):
         return out
 
     def _on_target_point(self, msg):
-        self._last_target_xyz = [float(msg.point.x), float(msg.point.y), float(msg.point.z)]
-        self._last_target_wall_time = time.monotonic()
+        centroid_xyz = [float(msg.point.x), float(msg.point.y), float(msg.point.z)]
+        now = time.monotonic()
+        if self._kf is None or now - self._last_target_wall_time > self._lost_timeout_sec:
+            self._reset_tracking_state()
+            self._kf = EkfKfHybridKalman(centroid_xyz, self._update_period)
+        else:
+            dt = now - self._last_target_wall_time
+            if dt <= 0.0:
+                return
+            self._kf.dt = dt
+            self._kf.centroid_xyz = centroid_xyz
+        self._predicted_target_xyz = self._kf.hybrid_filtering_pre()
+        self._last_target_wall_time = now
 
     def _on_tcp_pose(self, msg):
         self._latest_tcp_pose = msg
@@ -378,27 +391,13 @@ class BasePolicyNode(Node):
 
     def _on_timer(self):
         self._publish_workspace_marker()
-        now = time.monotonic()
-        if self._last_target_xyz is None:
+        if self._predicted_target_xyz is None:
             return
-        if self._last_target_wall_time is None or now - self._last_target_wall_time > self._lost_timeout_sec:
+        if time.monotonic() - self._last_target_wall_time > self._lost_timeout_sec:
             self._reset_tracking_state()
             return
 
-        if not self._kf_initialized:
-            self._kf.reset(self._last_target_xyz)
-            self._kf_initialized = True
-            self._last_tick_wall_time = now
-        else:
-            dt = max(0.0, now - self._last_tick_wall_time)
-            self._kf.predict(dt)
-            self._kf.update(self._last_target_xyz)
-            self._last_tick_wall_time = now
-
-        pos = self._kf.position()
-        vel = self._kf.velocity()
-        object_xyz = [pos[i] + self._feedforward_sec * vel[i] for i in range(3)]
-        object_xyz = self._workspace.clamp(object_xyz)
+        object_xyz = self._workspace.clamp(self._predicted_target_xyz)
         self._latest_object_pose = self._build_grasp_pose(object_xyz)
         raw_grasp_pose = self._build_tcp_forward_pose(self._latest_object_pose, self._tcp_z_offset_m)
         raw_grasp_xyz = [
@@ -407,16 +406,37 @@ class BasePolicyNode(Node):
             float(raw_grasp_pose.pose.position.z),
         ]
         grasp_xyz = self._workspace.clamp(raw_grasp_xyz)
-        self._latest_grasp_pose = self._build_grasp_pose(grasp_xyz)
         self._estimated_point_pub.publish(self._build_point_msg(object_xyz))
-        if self._control_enabled:
+        self._publish_tracking_pose(grasp_xyz)
+
+    # 从当前 TCP 起步，按控制周期间隔发布下一步参考位姿。
+    def _publish_tracking_pose(self, target_xyz):
+        with self._tracking_command_lock:
+            if not self._control_enabled:
+                return
+            now = time.monotonic()
+            if self._trajectory is None:
+                tcp = self._latest_tcp_pose.pose.position
+                start_xyz = [tcp.x, tcp.y, tcp.z]
+                # 起点在盒外时，直接裁剪首条指令会让参考位置跳到边界。
+                if math.dist(start_xyz, self._workspace.clamp(start_xyz)) > 1e-9:
+                    self._logger.warning("TCP 起点在工作区外，暂停发布追踪位姿。", throttle_duration_sec=2.0)
+                    return
+                self._trajectory = AccelerationLimitedTrajectory(start_xyz)
+                reference_xyz = self._trajectory.position_xyz
+            else:
+                dt = now - self._last_trajectory_time
+                reference_xyz = self._trajectory.step(target_xyz, dt)
+            self._last_trajectory_time = now
+            self._latest_grasp_pose = self._build_grasp_pose(self._workspace.clamp(reference_xyz))
             self._grasp_pose_pub.publish(self._latest_grasp_pose)
 
     def _reset_tracking_state(self):
-        if not self._kf_initialized and self._latest_object_pose is None and self._latest_grasp_pose is None:
-            return
-        self._kf_initialized = False
-        self._last_tick_wall_time = None
+        with self._tracking_command_lock:
+            self._trajectory = None
+        self._kf = None
+        self._predicted_target_xyz = None
+        self._last_target_wall_time = None
         self._latest_object_pose = None
         self._latest_grasp_pose = None
 

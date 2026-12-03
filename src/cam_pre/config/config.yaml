@@ -1,7 +1,11 @@
 /**:
   ros__parameters:
     # 可选彩色图去畸变；D455 红外节点已双目校正，无需重复处理。
+    # 输入的原始相机图像话题；节点根据相机标定信息对图像去畸变。
     image_topic: "/left/d455/color/image_raw"
+    # 输入的相机标定信息话题，提供内参、畸变系数和图像尺寸。
     camera_info_topic: "/left/d455/color/camera_info"
+    # 输出的去畸变图像话题，供下游视觉节点订阅。
     image_rect_topic: "/left/d455/color/image_rect"
+    # 输出的去畸变后相机标定信息话题，时间戳与输出图像一致。
     camera_info_rect_topic: "/left/d455/color/camera_info_rect"

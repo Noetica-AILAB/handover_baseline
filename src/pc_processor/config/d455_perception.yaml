@@ -1,26 +1,42 @@
 /**:
   ros__parameters:
     # FastFoundation 左目深度与校正内参。
+    # 输入深度图话题；节点要求 32FC1、每像素 4 字节且行数据紧密排列。
     depth_topic: "/fastfoundation/depth_img"
+    # 与深度图对应的 CameraInfo 话题；用于将深度像素反投影为三维点。
     depth_camera_info_topic: "/zed_mini/left/camera_info"
 
-    # 分割节点 namespace 为 d455；掩码须与左目校正图对齐。
+    # 掩码必须与深度图对应的左目校正图在像素上对齐。
+    # 输入分割掩码话题；要求 mono8、尺寸与深度图一致，非零像素标记为目标区域。
     seg_mask_topic: "/zed_mini/hand_detector/hand_mask"
 
+    # 输出候选物体点云的话题；点云来自与掩码区域相邻的最大有效非掩码簇。
     cloud_topic: "/pc_processor/pointcloud"
+    # 输出候选物体点云质心的话题，消息类型为 PointStamped。
     centroid_topic: "/pc_processor/target_centroid"
+    # 发布工作区可视化盒子的话题，可在 RViz 中添加 Marker 查看。
     workspace_marker_topic: "/pc_processor/workspace_marker"
+    # 点云、质心及工作区盒子使用的目标坐标系；节点先通过 TF 变换再裁剪。
     target_frame: "base_link"
 
-    # 与任务节点共用工作区，X/Y 为 -1.5～1.5 m，Z 为 0～1.5 m。
+    # 与任务节点共用工作区；实际范围以指定 JSON 文件中的参数为准。
+    # 工作区有向包围盒 JSON 路径；点先转换到 target_frame，再按此盒子裁剪。
     workspace_box_json_path: "/home/ygg/ygg_ws/handover_baseline/src/handover_task/config/workspace.json"
+    # 可选的静态二维 ROI 图片路径；尺寸与深度图一致时，零值像素被跳过，空值表示禁用。
     roi_mask_image_path: ""
 
+    # 深度图与分割掩码近似同步时允许的最大时间戳差，单位秒。
     depth_mask_max_stamp_diff_sec: 0.05
+    # 是否接受时间戳晚于深度图的掩码；false 时这类配对会被丢弃。
     allow_future_mask: false
+    # 体素网格边长，单位米；值越大，点云下采样越粗。
     voxel_leaf_size_m: 0.005
+    # 去除孤立体素的邻居数阈值；在周围 26 个相邻格子中统计，非正值关闭此过滤。
     ror_min_neighbors: 5
+    # 保留一个连通簇所需的最小体素数；过小的手部簇或其他簇会被过滤。
     cluster_min_voxels: 20
 
+    # 输出点云使用的固定颜色，按 R、G、B 顺序填写 0～255 的整数。
     output_rgb: [255, 0, 0]
+    # 工作区盒子的显示颜色和透明度，按 R、G、B、A 顺序填写，通常各为 0～1。
     workspace_marker_rgba: [0.0, 1.0, 1.0, 0.25]

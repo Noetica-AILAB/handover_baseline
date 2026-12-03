@@ -1,0 +1,15 @@
+ros2 run camera zed_mini
+
+ros2 launch ur_robotiq pose_tracker.launch.py   params_file:=/home/ygg/ygg_ws/handover_baseline/src/ur_robotiq/config/robot_config.yaml
+
+ros2 run tf2_ros static_transform_publisher   --x -0.06298   --frame-id zed_mini_right_optical_frame   --child-frame-id zed_mini_left_optical_frame
+
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=2 ros2 launch fastfoundation launch_fastfoundation.launch.py   params_file:=/home/ygg/ygg_ws/handover_baseline/src/fastfoundation/config/d455.yaml   namespace:=zed_mini
+
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=2 ros2 launch hand_detector hand_detector.launch.py   namespace:=zed_mini   config_file:=/home/ygg/ygg_ws/handover_baseline/src/hand_detector/config/config.yaml  image_topic:=/zed_mini/cam_left  mask_topic:=/zed_mini/hand_detector/hand_mask
+
+ros2 launch pc_processor perception.launch.py   namespace:=zed_mini   config_file:=/home/ygg/ygg_ws/handover_baseline/src/pc_processor/config/d455_perception.yaml
+
+ros2 launch handover_task base_policy.launch.py   config_file:=/home/ygg/ygg_ws/handover_baseline/src/handover_task/config/base_policy.yaml
+
+ros2 service call /base_policy/base_policy handover_task_interfaces/srv/BasePolicy "{trigger: true}"
