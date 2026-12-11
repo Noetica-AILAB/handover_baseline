@@ -3,6 +3,8 @@ import rclpy
 import pyzed.sl as sl
 from rclpy.node import Node
 from cv_bridge import CvBridge
+from tf2_ros import StaticTransformBroadcaster
+from geometry_msgs.msg import TransformStamped
 from sensor_msgs.msg import Image, CameraInfo
 
 # 设置相机参数
@@ -18,6 +20,7 @@ class ZedMini(Node):
         self.right_pub = self.create_publisher(Image, "zed_mini/cam_right", 1)
         self.right_info_pub = self.create_publisher(CameraInfo, "/zed_mini/right/camera_info", 1)
         self.left_info_pub = self.create_publisher(CameraInfo, "/zed_mini/left/camera_info", 1)
+        self.static_tf_pub = StaticTransformBroadcaster(self)
         self.bridge = CvBridge()
         # 创建相机并配置参数
         self.zed = sl.Camera()
@@ -143,10 +146,31 @@ class ZedMini(Node):
 
         self.left_info_pub.publish(msg)
 
+    # 发布右目到左目的静态TF
+    def static_tf_publisher(self):
+        baseline_m = float(self.calib.get_camera_baseline())
+
+        msg = TransformStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = "zed_mini_right_optical_frame"
+        msg.child_frame_id = "zed_mini_left_optical_frame"
+
+        msg.transform.translation.x = -baseline_m
+        msg.transform.translation.y = 0.0
+        msg.transform.translation.z = 0.0
+
+        msg.transform.rotation.x = 0.0
+        msg.transform.rotation.y = 0.0
+        msg.transform.rotation.z = 0.0
+        msg.transform.rotation.w = 1.0
+
+        self.static_tf_pub.sendTransform(msg)
+
 
 def main(args=None):
     rclpy.init(args=args)
     node = ZedMini()
+    node.static_tf_publisher()
 
     while rclpy.ok():
         stamp = node.image_publisher()
