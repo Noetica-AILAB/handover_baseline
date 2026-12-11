@@ -11,7 +11,7 @@ from rclpy.node import Node
 from visualization_msgs.msg import Marker
 
 from handover_task.acceleration_limited_trajectory import AccelerationLimitedTrajectory
-from handover_task.hybrid_kalman_filter import EkfKfHybridKalman
+from handover_task.linear_cv_kalman import LinearCvKalmanFilter
 
 try:
     from handover_task_interfaces.srv import BasePolicy
@@ -103,7 +103,11 @@ class BasePolicyNode(Node):
         self._output_frame_id = str(self.declare_parameter("output_frame_id", "base_link").value)
         update_hz = float(self.declare_parameter("update_hz", 20.0).value)
         self._update_period = 1.0 / max(update_hz, 1.0)
+        self._feedforward_sec = float(self.declare_parameter("feedforward_sec", 0.01).value)
         self._lost_timeout_sec = float(self.declare_parameter("lost_timeout_sec", 0.2).value)
+        self._process_noise_pos = float(self.declare_parameter("process_noise_pos", 0.0001).value)
+        self._process_noise_vel = float(self.declare_parameter("process_noise_vel", 0.01).value)
+        self._measure_noise_pos = float(self.declare_parameter("measure_noise_pos", 0.005).value)
         self._workspace_box_json_path = str(self.declare_parameter("workspace_box_json_path", "").value).strip()
         self._workspace_marker_rgba = [
             float(v) for v in self.declare_parameter("workspace_marker_rgba", [0.0, 0.0, 1.0, 0.25]).value
@@ -137,7 +141,11 @@ class BasePolicyNode(Node):
             f"  workspace_marker_topic={self._workspace_marker_topic}\n"
             f"  output_frame_id={self._output_frame_id}\n"
             f"  update_hz={update_hz}\n"
+            f"  feedforward_sec={self._feedforward_sec}\n"
             f"  lost_timeout_sec={self._lost_timeout_sec}\n"
+            f"  process_noise_pos={self._process_noise_pos}\n"
+            f"  process_noise_vel={self._process_noise_vel}\n"
+            f"  measure_noise_pos={self._measure_noise_pos}\n"
             f"  workspace_box_json_path={self._workspace_box_json_path}\n"
             f"  workspace_marker_rgba={self._workspace_marker_rgba}\n"
             f"  tcp_z_offset_m={self._tcp_z_offset_m}\n"
@@ -373,14 +381,23 @@ class BasePolicyNode(Node):
         now = time.monotonic()
         if self._kf is None or now - self._last_target_wall_time > self._lost_timeout_sec:
             self._reset_tracking_state()
-            self._kf = EkfKfHybridKalman(centroid_xyz, self._update_period)
+            self._kf = LinearCvKalmanFilter(
+                self._process_noise_pos,
+                self._process_noise_vel,
+                self._measure_noise_pos,
+            )
+            self._kf.reset(centroid_xyz)
         else:
             dt = now - self._last_target_wall_time
             if dt <= 0.0:
                 return
-            self._kf.dt = dt
-            self._kf.centroid_xyz = centroid_xyz
-        self._predicted_target_xyz = self._kf.hybrid_filtering_pre()
+            self._kf.predict(dt)
+            self._kf.update(centroid_xyz)
+        pos = self._kf.position()
+        vel = self._kf.velocity()
+        self._predicted_target_xyz = [
+            pos[i] + vel[i] * self._feedforward_sec for i in range(3)
+        ]
         self._last_target_wall_time = now
 
     def _on_tcp_pose(self, msg):
