@@ -39,10 +39,12 @@ private:
   // 内部私有 Internal helpers.
   void _declareAndLoadParams();
   void _loadStaticResources();
-  bool _transformAndCropPointsToTarget(
-    std::vector<Point> & points,
+  void _updateWorkerPoolForFrame(uint32_t width, uint32_t height);
+  bool _lookupTargetTransform(
     const std::string & source_frame,
-    const rclcpp::Time & stamp);
+    const rclcpp::Time & stamp,
+    Eigen::Matrix3f & rot,
+    Eigen::Vector3f & trans);
   void _publishCloud(
     const std::vector<Eigen::Vector3f> & xyz,
     const std::string & frame_id,
@@ -69,6 +71,7 @@ private:
   float voxel_leaf_size_m_{0.005f};
   int ror_min_neighbors_{5};
   int cluster_min_voxels_{20};
+  int num_threads_{0};
   uint8_t output_r_{255};
   uint8_t output_g_{0};
   uint8_t output_b_{0};
@@ -84,6 +87,9 @@ private:
   // 运行时缓存 Runtime caches.
   CameraIntrinsics intrinsics_;
   bool intrinsics_ready_{false};
+  uint32_t pool_sized_width_{0};
+  uint32_t pool_sized_height_{0};
+  PassiveWorkerPool worker_pool_;
   PipelineBuffers buffers_;
   VoxelHashGrid grid_;
 

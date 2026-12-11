@@ -1,7 +1,11 @@
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -33,6 +37,65 @@ struct Point
   float y;
   float z;
   uint8_t is_target;
+};
+static_assert(std::is_trivially_copyable<Point>::value, "Point must be trivially copyable");
+
+// ---- 资源预算与零自旋工作线程池 Resource sizing & passive worker pool ----
+
+// 查询当前进程在 OS / cgroup 亲和性约束下实际可用的逻辑 CPU 核数
+int queryAvailableCpuCores();
+
+// 结合图像像素规模、L2 缓存行块粒度、可用 CPU 核数与配置上限计算最优并行线程数
+int computeOptimalThreads(uint32_t width, uint32_t height, int configured_max_threads);
+
+// 基于条件变量休眠的持久化行并行线程池：帧间空闲期内核挂起（0 自旋 CPU 浪费）
+class PassiveWorkerPool
+{
+public:
+  explicit PassiveWorkerPool(int num_threads = 1);
+  ~PassiveWorkerPool();
+
+  PassiveWorkerPool(const PassiveWorkerPool &) = delete;
+  PassiveWorkerPool & operator=(const PassiveWorkerPool &) = delete;
+
+  void resize(int num_threads);
+  int numThreads() const { return num_threads_; }
+
+  template<typename Fn>
+  void parallelForRows(int total_rows, Fn && fn)
+  {
+    if (total_rows <= 0) {
+      return;
+    }
+    if (num_threads_ <= 1 || total_rows == 1) {
+      fn(0, 0, total_rows);
+      return;
+    }
+    auto trampoline = [](void * ctx, int tid, int r0, int r1) {
+      (*static_cast<typename std::remove_reference<Fn>::type *>(ctx))(tid, r0, r1);
+    };
+    dispatchRows(total_rows, trampoline, static_cast<void *>(&fn));
+  }
+
+private:
+  using TaskFn = void (*)(void * ctx, int tid, int row_begin, int row_end);
+
+  void dispatchRows(int total_rows, TaskFn fn, void * ctx);
+  void workerLoop(int tid);
+  void shutdown();
+
+  int num_threads_{1};
+  bool stop_{false};
+  uint64_t epoch_{0};
+  int total_rows_{0};
+  int remaining_{0};
+  TaskFn task_fn_{nullptr};
+  void * task_ctx_{nullptr};
+
+  std::mutex mtx_;
+  std::condition_variable cv_start_;
+  std::condition_variable cv_done_;
+  std::vector<std::thread> workers_;
 };
 
 // ---- 工作区 OBB ----------------------------------------------------------
@@ -84,6 +147,8 @@ private:
   bool ready_{false};
 };
 
+struct PipelineBuffers;
+
 // ---- 融合前置：深度→点+目标标记 ----------------------------------------
 // 主数据流 Main data flow: roi skip → depth check → back-project → target flag
 void fusedProject(
@@ -92,6 +157,18 @@ void fusedProject(
   const RoiMask & roi,
   const sensor_msgs::msg::Image * seg_mask_msg,
   std::vector<Point> & out_points);
+
+// 无锁融合流水：反投影 + 刚体变换 + 工作区 OBB 裁剪一步完成，分区桶无锁收集后按前缀和合并
+void fusedProjectTransformAndCrop(
+  const sensor_msgs::msg::Image & depth_msg,
+  const CameraIntrinsics & k,
+  const RoiMask & roi,
+  const sensor_msgs::msg::Image * seg_mask_msg,
+  const Eigen::Matrix3f & rot,
+  const Eigen::Vector3f & trans,
+  const ObbBox & obb_box,
+  PassiveWorkerPool & pool,
+  PipelineBuffers & buffers);
 
 // ---- 体素哈希：下采样+ROR+聚类+邻接 四合一 -----------------------------
 
@@ -147,10 +224,11 @@ private:
 struct PipelineBuffers
 {
   std::vector<Point> points;
+  std::vector<std::vector<Point>> thread_buckets;
   std::vector<Eigen::Vector3f> final_xyz;
   Eigen::Vector3f final_centroid{Eigen::Vector3f::Zero()};
 
-  PipelineBuffers() { points.reserve(640 * 480); final_xyz.reserve(8192); }
+  PipelineBuffers() { points.reserve(65536); final_xyz.reserve(8192); }
   void clear() { points.clear(); final_xyz.clear(); }
 };
 

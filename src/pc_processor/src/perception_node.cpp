@@ -67,6 +67,12 @@ void PerceptionNode::_declareAndLoadParams()
     this->declare_parameter<double>("voxel_leaf_size_m", 0.005));
   ror_min_neighbors_ = this->declare_parameter<int>("ror_min_neighbors", 5);
   cluster_min_voxels_ = this->declare_parameter<int>("cluster_min_voxels", 20);
+  num_threads_ = this->declare_parameter<int>("num_threads", 0);
+  if (num_threads_ < 0) {
+    throw std::runtime_error("num_threads must be >= 0");
+  }
+  const int init_threads = computeOptimalThreads(0, 0, num_threads_);
+  omp_set_num_threads(init_threads);
   const auto rgb = this->declare_parameter<std::vector<int64_t>>(
     "output_rgb", std::vector<int64_t>{255, 0, 0});
   if (rgb.size() != 3) {
@@ -107,9 +113,12 @@ void PerceptionNode::_logParameters() const
   RCLCPP_INFO(L, "voxel_leaf_size_m=%.4f", voxel_leaf_size_m_);
   RCLCPP_INFO(L, "ror_min_neighbors=%d", ror_min_neighbors_);
   RCLCPP_INFO(L, "cluster_min_voxels=%d", cluster_min_voxels_);
+  RCLCPP_INFO(L, "num_threads=%d", num_threads_);
   RCLCPP_INFO(L, "output_rgb=(%u,%u,%u)", output_r_, output_g_, output_b_);
   RCLCPP_INFO(L, "workspace_marker_rgba=(%.2f,%.2f,%.2f,%.2f)", marker_r_, marker_g_, marker_b_, marker_a_);
-  RCLCPP_INFO(L, "omp_max_threads=%d", omp_get_max_threads());
+  RCLCPP_INFO(
+    L, "available_cpu_cores=%d, omp_max_threads=%d",
+    queryAvailableCpuCores(), omp_get_max_threads());
 }
 
 void PerceptionNode::_loadStaticResources()
@@ -134,11 +143,31 @@ void PerceptionNode::onCameraInfo(const sensor_msgs::msg::CameraInfo::SharedPtr 
   if (intrinsics_ready_) return;
   intrinsics_ = CameraIntrinsics::fromCameraInfo(*msg);
   intrinsics_ready_ = true;
+  _updateWorkerPoolForFrame(msg->width, msg->height);
   RCLCPP_INFO(
     this->get_logger(),
     "Intrinsics cached: fx=%.2f fy=%.2f cx=%.2f cy=%.2f",
     intrinsics_.fx, intrinsics_.fy, intrinsics_.cx, intrinsics_.cy);
   _publishWorkspaceMarker();
+}
+
+void PerceptionNode::_updateWorkerPoolForFrame(uint32_t width, uint32_t height)
+{
+  if (width == 0 || height == 0) {
+    return;
+  }
+  if (width == pool_sized_width_ && height == pool_sized_height_) {
+    return;
+  }
+  const int optimal_threads = computeOptimalThreads(width, height, num_threads_);
+  worker_pool_.resize(optimal_threads);
+  omp_set_num_threads(optimal_threads);
+  pool_sized_width_ = width;
+  pool_sized_height_ = height;
+  RCLCPP_INFO(
+    this->get_logger(),
+    "Worker pool sized for %ux%u: active_threads=%d (param num_threads=%d, available_cores=%d)",
+    width, height, worker_pool_.numThreads(), num_threads_, queryAvailableCpuCores());
 }
 
 void PerceptionNode::onSynced(
@@ -169,22 +198,26 @@ void PerceptionNode::processFrame(
   const sensor_msgs::msg::Image::ConstSharedPtr & depth_msg,
   const sensor_msgs::msg::Image::ConstSharedPtr & mask_msg)
 {
-  // 1. 融合前置 Pass 1: fused projection
+  // 1. 深度格式校验与按图像分辨率动态调整工作线程池
   if (depth_msg->encoding != "32FC1" || depth_msg->step != depth_msg->width * 4U) {
     RCLCPP_WARN_THROTTLE(
       this->get_logger(), *this->get_clock(), 2000,
       "Depth must be 32FC1 with tight step. Skip frame.");
     return;
   }
-  fusedProject(*depth_msg, intrinsics_, roi_mask_, mask_msg.get(), buffers_.points);
-  if (buffers_.points.empty()) return;
+  _updateWorkerPoolForFrame(depth_msg->width, depth_msg->height);
 
-  // 2. 先变换到 target_frame，再做工作区裁剪
-  if (!_transformAndCropPointsToTarget(
-      buffers_.points, depth_msg->header.frame_id, depth_msg->header.stamp))
+  // 2. 先查询 TF，并在无锁休眠线程池中一步完成反投影 + 坐标变换 + 工作区 OBB 裁剪
+  Eigen::Matrix3f rot;
+  Eigen::Vector3f trans;
+  if (!_lookupTargetTransform(
+      depth_msg->header.frame_id, depth_msg->header.stamp, rot, trans))
   {
     return;
   }
+  fusedProjectTransformAndCrop(
+    *depth_msg, intrinsics_, roi_mask_, mask_msg.get(),
+    rot, trans, obb_box_, worker_pool_, buffers_);
   if (buffers_.points.empty()) return;
 
   // 3. 体素哈希 Pass 3: voxel hashing
@@ -205,10 +238,11 @@ void PerceptionNode::processFrame(
   _publishCentroid(buffers_.final_centroid, target_frame_, depth_msg->header.stamp);
 }
 
-bool PerceptionNode::_transformAndCropPointsToTarget(
-  std::vector<Point> & points,
+bool PerceptionNode::_lookupTargetTransform(
   const std::string & source_frame,
-  const rclcpp::Time & stamp)
+  const rclcpp::Time & stamp,
+  Eigen::Matrix3f & rot,
+  Eigen::Vector3f & trans)
 {
   geometry_msgs::msg::TransformStamped tf_msg;
   try {
@@ -222,25 +256,14 @@ bool PerceptionNode::_transformAndCropPointsToTarget(
   tf2::Quaternion q;
   tf2::fromMsg(tf_msg.transform.rotation, q);
   const tf2::Matrix3x3 m(q);
-  const Eigen::Matrix3f R = (Eigen::Matrix3f() <<
+  rot = (Eigen::Matrix3f() <<
     m[0][0], m[0][1], m[0][2],
     m[1][0], m[1][1], m[1][2],
     m[2][0], m[2][1], m[2][2]).finished();
-  const Eigen::Vector3f t(
+  trans = Eigen::Vector3f(
     tf_msg.transform.translation.x,
     tf_msg.transform.translation.y,
     tf_msg.transform.translation.z);
-
-  std::vector<Point> kept;
-  kept.reserve(points.size());
-  for (const auto & p : points) {
-    const Eigen::Vector3f v = R * Eigen::Vector3f(p.x, p.y, p.z) + t;
-    if (!obb_box_.contains(v)) {
-      continue;
-    }
-    kept.push_back(Point{v.x(), v.y(), v.z(), p.is_target});
-  }
-  points.swap(kept);
   return true;
 }
 

@@ -2,10 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <stdexcept>
 
-#include <omp.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
+
 #include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -23,6 +27,166 @@ CameraIntrinsics CameraIntrinsics::fromCameraInfo(const sensor_msgs::msg::Camera
   k.cx = static_cast<float>(info.k[2]);
   k.cy = static_cast<float>(info.k[5]);
   return k;
+}
+
+// ---- 资源预算与零自旋工作线程池 -----------------------------------------
+
+namespace
+{
+// 单线程最小像素与行块预算：76800 像素（如 640x120，约 384KB 输入）贴合单核 L2 缓存，
+// 确保单线程有效计算耗时远大于条件变量唤醒开销，避免细粒度切分引发缓存抖动。
+constexpr size_t kMinPixelsPerThread = 76800;
+constexpr size_t kMinRowsPerThread = 64;
+constexpr int kAutoMaxThreadsCap = 8;
+}  // namespace
+
+int queryAvailableCpuCores()
+{
+#ifdef __linux__
+  cpu_set_t cpuset;
+  CPU_ZERO(&cpuset);
+  if (sched_getaffinity(0, sizeof(cpu_set_t), &cpuset) == 0) {
+    const int count = CPU_COUNT(&cpuset);
+    if (count > 0) {
+      return count;
+    }
+  }
+#endif
+  const unsigned int hw = std::thread::hardware_concurrency();
+  return hw > 0 ? static_cast<int>(hw) : 1;
+}
+
+int computeOptimalThreads(uint32_t width, uint32_t height, int configured_max_threads)
+{
+  const int avail_cores = queryAvailableCpuCores();
+  // 为同机相机驱动、双目推理、YOLO、机械臂控制等节点预留核心余量
+  const int hw_budget = (configured_max_threads > 0)
+    ? std::clamp(configured_max_threads, 1, avail_cores)
+    : std::clamp(avail_cores / 4, 1, kAutoMaxThreadsCap);
+
+  if (width == 0 || height == 0) {
+    return hw_budget;
+  }
+
+  const size_t total_pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+  const size_t by_pixels = std::max<size_t>(1, total_pixels / kMinPixelsPerThread);
+  const size_t by_rows = std::max<size_t>(1, static_cast<size_t>(height) / kMinRowsPerThread);
+  const int workload_cap = static_cast<int>(std::min(by_pixels, by_rows));
+
+  return std::clamp(std::min(hw_budget, workload_cap), 1, hw_budget);
+}
+
+PassiveWorkerPool::PassiveWorkerPool(int num_threads)
+{
+  resize(num_threads);
+}
+
+PassiveWorkerPool::~PassiveWorkerPool()
+{
+  shutdown();
+}
+
+void PassiveWorkerPool::resize(int num_threads)
+{
+  const int target = std::max(1, num_threads);
+  if (target == num_threads_ &&
+      workers_.size() == static_cast<size_t>(target - 1))
+  {
+    return;
+  }
+  shutdown();
+  num_threads_ = target;
+  if (num_threads_ <= 1) {
+    return;
+  }
+  stop_ = false;
+  epoch_ = 0;
+  workers_.reserve(static_cast<size_t>(num_threads_ - 1));
+  for (int tid = 1; tid < num_threads_; ++tid) {
+    workers_.emplace_back(&PassiveWorkerPool::workerLoop, this, tid);
+  }
+}
+
+void PassiveWorkerPool::shutdown()
+{
+  if (workers_.empty()) {
+    num_threads_ = 1;
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lk(mtx_);
+    stop_ = true;
+    ++epoch_;
+  }
+  cv_start_.notify_all();
+  for (auto & t : workers_) {
+    if (t.joinable()) {
+      t.join();
+    }
+  }
+  workers_.clear();
+  num_threads_ = 1;
+}
+
+void PassiveWorkerPool::dispatchRows(int total_rows, TaskFn fn, void * ctx)
+{
+  const int nt = num_threads_;
+  {
+    std::lock_guard<std::mutex> lk(mtx_);
+    total_rows_ = total_rows;
+    task_fn_ = fn;
+    task_ctx_ = ctx;
+    remaining_ = nt - 1;
+    ++epoch_;
+  }
+  cv_start_.notify_all();
+
+  // 主线程直接执行第 0 分片，零额外切换
+  const int r0 = 0;
+  const int r1 = total_rows / nt;
+  if (r0 < r1) {
+    fn(ctx, 0, r0, r1);
+  }
+
+  std::unique_lock<std::mutex> lk(mtx_);
+  cv_done_.wait(lk, [this]() { return remaining_ == 0; });
+}
+
+void PassiveWorkerPool::workerLoop(int tid)
+{
+  uint64_t seen_epoch = 0;
+  while (true) {
+    TaskFn fn = nullptr;
+    void * ctx = nullptr;
+    int rows = 0;
+    int nt = 1;
+    {
+      std::unique_lock<std::mutex> lk(mtx_);
+      cv_start_.wait(lk, [this, seen_epoch]() { return stop_ || epoch_ != seen_epoch; });
+      if (stop_) {
+        return;
+      }
+      seen_epoch = epoch_;
+      fn = task_fn_;
+      ctx = task_ctx_;
+      rows = total_rows_;
+      nt = num_threads_;
+    }
+
+    const int r0 = (rows * tid) / nt;
+    const int r1 = (rows * (tid + 1)) / nt;
+    if (r0 < r1) {
+      fn(ctx, tid, r0, r1);
+    }
+
+    {
+      std::lock_guard<std::mutex> lk(mtx_);
+      --remaining_;
+      if (remaining_ == 0) {
+        cv_done_.notify_one();
+      }
+    }
+  }
 }
 
 // ---- ObbBox -------------------------------------------------------------
@@ -111,8 +275,10 @@ void fusedProject(
   out_points.clear();
   const uint32_t W = depth_msg.width;
   const uint32_t H = depth_msg.height;
-  if (W == 0 || H == 0) return;
+  if (W == 0 || H == 0 || k.fx == 0.0f || k.fy == 0.0f) return;
   const auto * depth = reinterpret_cast<const float *>(depth_msg.data.data());
+  const float inv_fx = 1.0f / k.fx;
+  const float inv_fy = 1.0f / k.fy;
 
   const uint8_t * roi_data = nullptr;
   if (roi.ready() && roi.width() == W && roi.height() == H) {
@@ -126,29 +292,122 @@ void fusedProject(
     seg_data = seg_mask_msg->data.data();
   }
 
-  // 输出桶先 reserve，减少 push_back 重分配
   out_points.reserve(static_cast<size_t>(W) * H / 4);
+  for (uint32_t v = 0; v < H; ++v) {
+    const size_t row = static_cast<size_t>(v) * W;
+    const float y_factor = (static_cast<float>(v) - k.cy) * inv_fy;
+    for (uint32_t u = 0; u < W; ++u) {
+      const size_t idx = row + u;
+      if (roi_data && roi_data[idx] == 0) continue;
+      const float z = depth[idx];
+      if (!std::isfinite(z) || z <= 0.0f) continue;
+      const float x = (static_cast<float>(u) - k.cx) * z * inv_fx;
+      const float y = y_factor * z;
+      const uint8_t is_tgt = (seg_data && seg_data[idx] > 0) ? 1 : 0;
+      out_points.push_back(Point{x, y, z, is_tgt});
+    }
+  }
+}
 
-  #pragma omp parallel
+void fusedProjectTransformAndCrop(
+  const sensor_msgs::msg::Image & depth_msg,
+  const CameraIntrinsics & k,
+  const RoiMask & roi,
+  const sensor_msgs::msg::Image * seg_mask_msg,
+  const Eigen::Matrix3f & rot,
+  const Eigen::Vector3f & trans,
+  const ObbBox & obb_box,
+  PassiveWorkerPool & pool,
+  PipelineBuffers & buffers)
+{
+  buffers.points.clear();
+  const uint32_t W = depth_msg.width;
+  const uint32_t H = depth_msg.height;
+  if (W == 0 || H == 0 || k.fx == 0.0f || k.fy == 0.0f) return;
+
+  const auto * depth = reinterpret_cast<const float *>(depth_msg.data.data());
+  const float inv_fx = 1.0f / k.fx;
+  const float inv_fy = 1.0f / k.fy;
+
+  const uint8_t * roi_data = nullptr;
+  if (roi.ready() && roi.width() == W && roi.height() == H) {
+    roi_data = roi.data();
+  }
+
+  const uint8_t * seg_data = nullptr;
+  if (seg_mask_msg && seg_mask_msg->width == W && seg_mask_msg->height == H &&
+      seg_mask_msg->encoding == "mono8" && seg_mask_msg->step == W)
   {
-    std::vector<Point> tls;
-    tls.reserve(static_cast<size_t>(W) * H / (omp_get_num_threads() * 2));
-    #pragma omp for schedule(static) nowait
-    for (int v = 0; v < static_cast<int>(H); ++v) {
+    seg_data = seg_mask_msg->data.data();
+  }
+
+  const int nt = std::max(1, pool.numThreads());
+  if (nt == 1) {
+    for (uint32_t v = 0; v < H; ++v) {
       const size_t row = static_cast<size_t>(v) * W;
+      const float y_factor = (static_cast<float>(v) - k.cy) * inv_fy;
       for (uint32_t u = 0; u < W; ++u) {
         const size_t idx = row + u;
         if (roi_data && roi_data[idx] == 0) continue;
         const float z = depth[idx];
         if (!std::isfinite(z) || z <= 0.0f) continue;
-        const float x = (static_cast<float>(u) - k.cx) * z / k.fx;
-        const float y = (static_cast<float>(v) - k.cy) * z / k.fy;
+        const float x = (static_cast<float>(u) - k.cx) * z * inv_fx;
+        const float y = y_factor * z;
+        const Eigen::Vector3f p_world = rot * Eigen::Vector3f(x, y, z) + trans;
+        if (!obb_box.contains(p_world)) continue;
         const uint8_t is_tgt = (seg_data && seg_data[idx] > 0) ? 1 : 0;
-        tls.push_back(Point{x, y, z, is_tgt});
+        buffers.points.push_back(Point{p_world.x(), p_world.y(), p_world.z(), is_tgt});
       }
     }
-    #pragma omp critical
-    out_points.insert(out_points.end(), tls.begin(), tls.end());
+    return;
+  }
+
+  if (buffers.thread_buckets.size() != static_cast<size_t>(nt)) {
+    buffers.thread_buckets.resize(static_cast<size_t>(nt));
+    const size_t per_bucket_reserve = (static_cast<size_t>(W) * H) / (static_cast<size_t>(nt) * 4) + 256;
+    for (auto & bucket : buffers.thread_buckets) {
+      bucket.reserve(per_bucket_reserve);
+    }
+  }
+
+  // 各线程独占写入自有分区桶，无互斥锁、无伪共享
+  pool.parallelForRows(static_cast<int>(H), [&](int tid, int v_begin, int v_end) {
+    auto & bucket = buffers.thread_buckets[static_cast<size_t>(tid)];
+    bucket.clear();
+    for (int v = v_begin; v < v_end; ++v) {
+      const size_t row = static_cast<size_t>(v) * W;
+      const float y_factor = (static_cast<float>(v) - k.cy) * inv_fy;
+      for (uint32_t u = 0; u < W; ++u) {
+        const size_t idx = row + u;
+        if (roi_data && roi_data[idx] == 0) continue;
+        const float z = depth[idx];
+        if (!std::isfinite(z) || z <= 0.0f) continue;
+        const float x = (static_cast<float>(u) - k.cx) * z * inv_fx;
+        const float y = y_factor * z;
+        const Eigen::Vector3f p_world = rot * Eigen::Vector3f(x, y, z) + trans;
+        if (!obb_box.contains(p_world)) continue;
+        const uint8_t is_tgt = (seg_data && seg_data[idx] > 0) ? 1 : 0;
+        bucket.push_back(Point{p_world.x(), p_world.y(), p_world.z(), is_tgt});
+      }
+    }
+  });
+
+  // 按各桶元素数量计算前缀偏移，无锁连续拷贝汇总
+  size_t total_kept = 0;
+  for (int t = 0; t < nt; ++t) {
+    total_kept += buffers.thread_buckets[static_cast<size_t>(t)].size();
+  }
+  buffers.points.resize(total_kept);
+  size_t offset = 0;
+  for (int t = 0; t < nt; ++t) {
+    const auto & bucket = buffers.thread_buckets[static_cast<size_t>(t)];
+    if (!bucket.empty()) {
+      std::memcpy(
+        buffers.points.data() + offset,
+        bucket.data(),
+        bucket.size() * sizeof(Point));
+      offset += bucket.size();
+    }
   }
 }
 
